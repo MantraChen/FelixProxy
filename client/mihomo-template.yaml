@@ -1,0 +1,56 @@
+mixed-port: 7890
+allow-lan: false
+bind-address: "127.0.0.1"
+mode: rule
+log-level: warning
+find-process-mode: strict
+tun:
+  enable: false
+geodata-mode: true
+geox-url:
+  geoip: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat
+  geosite: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
+proxies:
+  - name: FelixProxy-JP
+    type: hysteria2
+    server: {{DOMAIN}}
+    port: 443
+    password: {{AUTH}}
+    sni: {{DOMAIN}}
+    skip-cert-verify: false
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - FelixProxy-JP
+      - DIRECT
+rules:
+  - DOMAIN,localhost,DIRECT
+  - DOMAIN-SUFFIX,local,DIRECT
+  - DOMAIN-SUFFIX,home.arpa,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,steamcontent.com,DIRECT
+  - DOMAIN-SUFFIX,steamserver.net,DIRECT
+  - DOMAIN,steamcdn-a.akamaihd.net,DIRECT
+  - DOMAIN,steampipe.akamaized.net,DIRECT
+  - DOMAIN,steampipe-kr.akamaized.net,DIRECT
+  - DOMAIN,steampipe-partner.akamaized.net,DIRECT
+  - DOMAIN-SUFFIX,dl.steam.clngaa.com,DIRECT
+  - DOMAIN,st.dl.bscstorage.net,DIRECT
+  - DOMAIN,st.dl.eccdnx.com,DIRECT
+  - DOMAIN,st.dl.pinyuncloud.com,DIRECT
+  - DOMAIN-SUFFIX,store.steampowered.com,PROXY
+  - DOMAIN-SUFFIX,steamcommunity.com,PROXY
+  - GEOSITE,google,PROXY
+  - GEOSITE,youtube,PROXY
+  - GEOSITE,github,PROXY
+  - GEOSITE,openai,PROXY
+  - GEOSITE,discord,PROXY
+  - DOMAIN-SUFFIX,chatgpt.com,PROXY
+  - PROCESS-NAME,cs2.exe,DIRECT
+  - PROCESS-NAME,dota2.exe,DIRECT
+  - PROCESS-NAME,VALORANT-Win64-Shipping.exe,DIRECT
+  - PROCESS-NAME,League of Legends.exe,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY

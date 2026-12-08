@@ -1,0 +1,21 @@
+listen: "0.0.0.0:443"
+acme:
+  domains:
+    - {{DOMAIN}}
+  email: {{EMAIL}}
+  ca: letsencrypt
+  listenHost: "0.0.0.0"
+  dir: /var/lib/felixproxy-acme
+  type: http
+  http:
+    altPort: 80
+auth:
+  type: userpass
+  userpass: {{USERPASS}}
+acl:
+  rules:
+    - outbound: reject
+      match: >-
+        cidr("0.0.0.0/8") || cidr("127.0.0.0/8") || cidr("169.254.0.0/16") ||
+        cidr("10.0.0.0/8") || cidr("172.16.0.0/12") || cidr("192.168.0.0/16") ||
+        cidr("::/128") || cidr("::1/128") || cidr("fc00::/7") || cidr("fe80::/10")
