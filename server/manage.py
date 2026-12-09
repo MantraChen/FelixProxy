@@ -32,6 +32,7 @@ JOURNAL = Path("/etc/systemd/journald@felixproxy.conf.d/10-felixproxy.conf")
 BINARY = LIB / "hysteria"
 PIN = LIB / "hysteria.release"
 SERVICE = "felixproxy.service"
+MAX_BACKUPS = 10
 START_PHASES = {"starting": "new", "rollback_starting": "old"}
 TERMINAL_PHASES = {"committed": "new", "rolled_back": "old"}
 PHASES = {"prepared", "stopped", "switched", "rolling_back"} | START_PHASES.keys() | TERMINAL_PHASES.keys()
@@ -95,10 +96,15 @@ def server_config(users, options):
         "acme": {"domains": [domain], "email": email, "ca": "letsencrypt",
                  "listenHost": "0.0.0.0", "dir": ACME_CONFIG_PATH, "type": "http", "http": {"altPort": 80}},
         "auth": {"type": "userpass", "userpass": enabled},
+        "bandwidth": {"up": "200 mbps", "down": "100 mbps"},
+        "masquerade": {"type": "proxy", "proxy": {"url": "https://news.ycombinator.com/", "rewriteHost": True}},
         "acl": {"rules": [{"outbound": "reject", "match":
-                          'cidr("0.0.0.0/8") || cidr("127.0.0.0/8") || cidr("169.254.0.0/16") || '
-                          'cidr("10.0.0.0/8") || cidr("172.16.0.0/12") || cidr("192.168.0.0/16") || '
-                          'cidr("::/128") || cidr("::1/128") || cidr("fc00::/7") || cidr("fe80::/10")'}]},
+                          'cidr("0.0.0.0/8") || cidr("10.0.0.0/8") || cidr("100.64.0.0/10") || '
+                          'cidr("127.0.0.0/8") || cidr("169.254.0.0/16") || cidr("172.16.0.0/12") || '
+                          'cidr("192.168.0.0/16") || cidr("224.0.0.0/4") || cidr("240.0.0.0/4") || '
+                          'cidr("::/128") || cidr("::1/128") || cidr("64:ff9b::/96") || '
+                          'cidr("fc00::/7") || cidr("fe80::/10") || cidr("ff00::/8") || '
+                          'domain("metadata.google.internal") || suffix("internal")'}]},
     }
     try:
         loaded = yaml.safe_load(config)
@@ -109,18 +115,52 @@ def server_config(users, options):
     return config, expected, bool(enabled)
 
 
+def read_release_pin(path):
+    values = {}
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        raise FelixError("Could not read the Hysteria release pin.") from None
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or key not in {"version", "amd64", "arm64"} or key in values:
+            raise FelixError("Invalid or duplicate Hysteria release pin.")
+        values[key] = value.strip()
+    if (set(values) != {"version", "amd64", "arm64"}
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", values["version"])
+            or not all(re.fullmatch(r"[0-9a-f]{64}", values[arch]) for arch in ("amd64", "arm64"))):
+        raise FelixError("Invalid Hysteria release pin.")
+    return values
+
+
 def native_check(config, binary):
     with tempfile.TemporaryDirectory(prefix="felixproxy-check-") as path:
         directory = Path(path)
         cert, key = directory / "cert.pem", directory / "key.pem"
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-subj", "/CN=localhost", "-days", "1", "-out", cert, "-keyout", key)
-        sample = {**config, "listen": "127.0.0.1:0", "tls": {"cert": str(cert), "key": str(key)}}
+        sample = {**config, "listen": "127.0.0.1:0", "tls": {"cert": str(cert), "key": str(key)},
+                  "auth": {"type": "userpass", "userpass": {"check": "a" * 43}}}
         del sample["acme"]
-        path = directory / "check.yaml"
-        write_private(path, yaml.safe_dump(sample))
-        with subprocess.Popen([binary, "server", "--config", path, "--disable-update-check"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as probe:
+        check_path = directory / "check.yaml"
+        write_private(check_path, yaml.safe_dump(sample))
+        kwargs = {}
+        if sys.platform == "linux" and os.geteuid() == 0:
+            import pwd
+            account = pwd.getpwnam("felixproxy")
+            for item in (cert, key, check_path, directory):
+                os.chown(item, account.pw_uid, account.pw_gid)
+            kwargs = {
+                "user": account.pw_uid,
+                "group": account.pw_gid,
+                "extra_groups": [],
+                "env": {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+            }
+        with subprocess.Popen([binary, "server", "--config", check_path, "--disable-update-check"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs) as probe:
             try:
                 deadline = time.monotonic() + 8
                 while probe.poll() is None and time.monotonic() < deadline:
@@ -137,6 +177,7 @@ def native_check(config, binary):
                         probe.wait(timeout=3)
                     except subprocess.TimeoutExpired:
                         probe.kill()
+                        probe.wait(timeout=3)
 
 
 def sync_dir(path):
@@ -456,7 +497,10 @@ def apply(users, options, binary=None, pin=None, acme_stage=None):
 
 def load_state():
     current = BASE / "current"
-    return read_users(current / "users.json"), read_json(current / "settings.json")
+    options = read_json(current / "settings.json")
+    if not isinstance(options, dict):
+        raise FelixError("Invalid server settings.")
+    return read_users(current / "users.json"), options
 
 
 def prepare_acme_tree(directory):
@@ -525,6 +569,17 @@ def archive_files():
     }
 
 
+def trim_backups(keep=MAX_BACKUPS):
+    backups = BASE / "backups"
+    if not backups.is_dir():
+        return
+    archives = sorted(backups.glob("felixproxy-*.tar.gz"),
+                      key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    for path in archives[keep:]:
+        path.unlink(missing_ok=True)
+    sync_dir(backups)
+
+
 def backup():
     backups = BASE / "backups"
     backups.mkdir(mode=0o700, exist_ok=True)
@@ -544,6 +599,7 @@ def backup():
         sync_dir(backups)
     finally:
         partial.unlink(missing_ok=True)
+    trim_backups()
     print(destination)
 
 
@@ -580,6 +636,8 @@ def restore(path):
                 raise FelixError("Prepare the matching FelixProxy unit, journald configuration and release before restoring.")
         users = read_users(extracted / "state/users.json")
         options = read_json(extracted / "state/settings.json")
+        if not isinstance(options, dict):
+            raise FelixError("Invalid archived server settings.")
         if (extracted / "state/config.yaml").read_text(encoding="utf-8") != server_config(users, options)[0]:
             raise FelixError("Archived server config disagrees with archived account data.")
         existing = current_target() is not None
@@ -679,17 +737,23 @@ def handle(args):
     else:
         users, options = load_state()
         if command == "update":
-            values = settings(args.pin)
+            values = read_release_pin(args.pin)
             arch = {"x86_64": "amd64", "aarch64": "arm64"}[os.uname().machine]
             with args.binary.open("rb") as candidate:
                 digest = hashlib.file_digest(candidate, "sha256").hexdigest()
-            if digest != values.get(arch):
+            if digest != values[arch]:
                 raise FelixError("Binary hash does not match the release pin.")
-            if PIN.read_bytes() == args.pin.read_bytes() and BINARY.read_bytes() == args.binary.read_bytes():
+            same_binary = PIN.read_bytes() == args.pin.read_bytes() and BINARY.read_bytes() == args.binary.read_bytes()
+            rendered, _, _ = server_config(users, options)
+            same_config = (BASE / "current/config.yaml").read_text(encoding="utf-8") == rendered
+            if same_binary and same_config:
                 healthcheck()
                 return
             backup()
-            apply(users, options, binary=args.binary, pin=args.pin)
+            if same_binary:
+                apply(users, options)
+            else:
+                apply(users, options, binary=args.binary, pin=args.pin)
         elif command in ("show", "list"):
             names = [username(args.user)] if command == "show" else sorted(users)
             for name in names:

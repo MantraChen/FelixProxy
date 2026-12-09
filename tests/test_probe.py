@@ -39,6 +39,33 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaises(probe.ProbeError):
                 probe.check("dummy", DOMAIN, "probe", "fixture", owner=lambda: next(owners, False), timeout=.04)
 
+    def test_handshake_uses_minimal_env_when_dropping_privileges(self):
+        import io
+        import json
+
+        captured = {}
+
+        class DummyChild:
+            stdout = io.BytesIO((json.dumps({"msg": "connected to server", "addr": "127.0.0.1:443"}) + "\n").encode())
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def poll(self): return 0
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+
+        def fake_popen(cmd, **kwargs):
+            captured.update(kwargs)
+            return DummyChild()
+
+        with (patch.dict(os.environ, {"CF_API_TOKEN": "should-not-leak"}),
+              patch.object(probe.subprocess, "Popen", side_effect=fake_popen)):
+            self.assertTrue(probe.handshake("hysteria", "/tmp/c.json", "127.0.0.1:443", 2, run_as=(997, 997)))
+        self.assertNotIn("CF_API_TOKEN", captured["env"])
+        self.assertEqual(set(captured["env"]), {"PATH", "HYSTERIA_LOG_FORMAT", "HYSTERIA_LOG_LEVEL"})
+        self.assertEqual(captured["user"], 997)
+        self.assertEqual(captured["group"], 997)
+        self.assertEqual(captured["extra_groups"], [])
+
 
 def certificate(directory):
     cert = directory / "cert.pem"

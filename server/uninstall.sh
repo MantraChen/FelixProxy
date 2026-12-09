@@ -11,6 +11,6 @@ if [[ -L $base/current ]]; then
     /usr/local/sbin/felixproxy backup --lock-held
 fi
 systemctl disable --now felixproxy.service
-rm -f -- "$unit" "$journal" /usr/local/sbin/felixproxy "$lib/installed" "$lib/hysteria"
+rm -f -- "$unit" "$journal" "$sysctl_conf" /usr/local/sbin/felixproxy "$lib/installed" "$lib/hysteria"
 systemctl daemon-reload
 echo 'Service removed. Private state, ACME files and backups are retained.'
