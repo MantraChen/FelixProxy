@@ -171,6 +171,136 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(activate.call_args.args, (saved,))
                 self.assertFalse((base / "pending").exists())
 
+    def test_release_pin_validation_and_update_command(self):
+        import hashlib
+        from types import SimpleNamespace
+
+        pin = manage.read_release_pin(ROOT / "server/hysteria.release")
+        self.assertEqual(set(pin), {"version", "amd64", "arm64"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for bad in (
+                "version=2.14.0\namd64=short\narm64=" + "0" * 64 + "\n",
+                "version=bad\namd64=" + "0" * 64 + "\narm64=" + "0" * 64 + "\n",
+                "version=2.14.0\namd64=" + "0" * 64 + "\narm64=" + "0" * 64 + "\nextra=1\n",
+            ):
+                bad_pin = root / "bad.release"
+                bad_pin.write_text(bad, encoding="utf-8")
+                with self.assertRaises(accounts.FelixError):
+                    manage.read_release_pin(bad_pin)
+
+            current = root / "current"
+            current.mkdir()
+            users = {"alice": accounts.new_account()}
+            (current / "users.json").write_text(accounts.dump_users(users), encoding="utf-8")
+            (current / "settings.json").write_text('{"NODE_DOMAIN": "jp01.example.net", "ACME_EMAIL": "contact@example.org"}\n', encoding="utf-8")
+            rendered, _, _ = manage.server_config(users, OPTIONS)
+            (current / "config.yaml").write_text("stale: true\n", encoding="utf-8")
+            binary = root / "hysteria"
+            binary.write_bytes(b"binary-v1")
+            digest = hashlib.sha256(b"binary-v1").hexdigest()
+            pin_file = root / "hysteria.release"
+            pin_file.write_text(f"version=2.14.0\namd64={digest}\narm64={digest}\n", encoding="utf-8")
+            args = argparse.Namespace(command="update", binary=binary, pin=pin_file)
+            uname = SimpleNamespace(machine="x86_64")
+
+            with (patch.object(manage, "BASE", root), patch.object(manage, "PIN", pin_file),
+                  patch.object(manage, "BINARY", binary), patch.object(manage.os, "uname", return_value=uname),
+                  patch.object(manage, "recover"), patch.object(manage, "backup") as do_backup,
+                  patch.object(manage, "apply") as do_apply, patch.object(manage, "healthcheck") as do_health):
+                manage.handle(args)
+                do_backup.assert_called_once()
+                do_apply.assert_called_once_with(users, OPTIONS)
+                do_health.assert_not_called()
+
+            (current / "config.yaml").write_text(rendered, encoding="utf-8")
+            with (patch.object(manage, "BASE", root), patch.object(manage, "PIN", pin_file),
+                  patch.object(manage, "BINARY", binary), patch.object(manage.os, "uname", return_value=uname),
+                  patch.object(manage, "recover"), patch.object(manage, "backup") as do_backup,
+                  patch.object(manage, "apply") as do_apply, patch.object(manage, "healthcheck") as do_health):
+                manage.handle(args)
+                do_backup.assert_not_called()
+                do_apply.assert_not_called()
+                do_health.assert_called_once()
+
+            new_binary = root / "hysteria.new"
+            new_binary.write_bytes(b"binary-v2")
+            new_digest = hashlib.sha256(b"binary-v2").hexdigest()
+            new_pin = root / "hysteria.release.new"
+            new_pin.write_text(f"version=2.15.0\namd64={new_digest}\narm64={new_digest}\n", encoding="utf-8")
+            with (patch.object(manage, "BASE", root), patch.object(manage, "PIN", pin_file),
+                  patch.object(manage, "BINARY", binary), patch.object(manage.os, "uname", return_value=uname),
+                  patch.object(manage, "recover"), patch.object(manage, "backup") as do_backup,
+                  patch.object(manage, "apply") as do_apply):
+                manage.handle(argparse.Namespace(command="update", binary=new_binary, pin=new_pin))
+                do_backup.assert_called_once()
+                do_apply.assert_called_once_with(users, OPTIONS, binary=new_binary, pin=new_pin)
+
+    def test_backup_retention_trims_oldest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            backups = root / "backups"
+            backups.mkdir()
+            created = []
+            for index in range(manage.MAX_BACKUPS + 3):
+                item = backups / f"felixproxy-20261209-0000{index:02d}-{index}.tar.gz"
+                item.write_bytes(b"archive")
+                os.utime(item, (1_700_000_000 + index, 1_700_000_000 + index))
+                created.append(item.name)
+            with patch.object(manage, "BASE", root), patch.object(manage, "sync_dir"):
+                manage.trim_backups()
+            remaining = sorted(path.name for path in backups.iterdir())
+            self.assertEqual(remaining, sorted(created[-manage.MAX_BACKUPS:]))
+
+    def test_server_config_includes_masquerade_bandwidth_and_acl(self):
+        users = {"alice": accounts.new_account()}
+        config, model, _ = manage.server_config(users, OPTIONS)
+        self.assertEqual(model["bandwidth"], {"up": "200 mbps", "down": "100 mbps"})
+        self.assertEqual(model["masquerade"]["type"], "proxy")
+        self.assertTrue(model["masquerade"]["proxy"]["rewriteHost"])
+        acl = model["acl"]["rules"][0]["match"]
+        for expected in ("100.64.0.0/10", "224.0.0.0/4", "240.0.0.0/4", "64:ff9b::/96",
+                         "ff00::/8", "metadata.google.internal", 'suffix("internal")'):
+            self.assertIn(expected, acl)
+        self.assertEqual(yaml.safe_load(config), model)
+
+    def test_native_check_sanitizes_auth_and_drops_privileges(self):
+        from types import SimpleNamespace
+
+        users = {"alice": accounts.new_account()}
+        secret = users["alice"]["password"]
+        _, model, _ = manage.server_config(users, OPTIONS)
+        captured = {}
+
+        class DummyProcess:
+            pid = 4321
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def poll(self): return None
+            def terminate(self): pass
+            def wait(self, timeout=None): return 0
+            def kill(self): pass
+
+        def fake_popen(cmd, **kwargs):
+            captured["config"] = Path(cmd[3]).read_text(encoding="utf-8")
+            captured["kwargs"] = kwargs
+            return DummyProcess()
+
+        fake_pwd = SimpleNamespace(getpwnam=lambda name: SimpleNamespace(pw_uid=997, pw_gid=997))
+        with (patch.object(manage, "run"), patch.object(manage, "owns_udp", return_value=True),
+              patch.object(manage.time, "sleep"), patch.object(manage.sys, "platform", "linux"),
+              patch.object(manage.os, "geteuid", return_value=0, create=True),
+              patch.object(manage.os, "chown") as chown,
+              patch.dict(sys.modules, {"pwd": fake_pwd}),
+              patch.object(manage.subprocess, "Popen", side_effect=fake_popen)):
+            manage.native_check(model, Path("/usr/local/lib/felixproxy/hysteria"))
+        self.assertNotIn(secret, captured["config"])
+        self.assertEqual(captured["kwargs"]["user"], 997)
+        self.assertEqual(captured["kwargs"]["group"], 997)
+        self.assertEqual(captured["kwargs"]["extra_groups"], [])
+        self.assertEqual(set(captured["kwargs"]["env"]), {"PATH"})
+        self.assertEqual(chown.call_count, 4)
+
 
 def free_port(kind):
     with socket.socket(socket.AF_INET, kind) as listener:
@@ -251,9 +381,10 @@ class LoopbackTests(unittest.TestCase):
                 config["tls"] = {"cert": str(cert_path), "key": str(key_path)}
                 server_path.unlink(missing_ok=True)
                 accounts.write_private(server_path, yaml.safe_dump(config))
-                command = [HYSTERIA, "acl", "test", "-c", server_path, "169.254.169.254:80"]
-                output = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
-                self.assertIn("Outbound:  reject", output.stdout)
+                for target in ("169.254.169.254:80", "100.64.0.1:80", "metadata.google.internal:80"):
+                    command = [HYSTERIA, "acl", "test", "-c", server_path, target]
+                    output = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+                    self.assertIn("Outbound:  reject", output.stdout)
                 with process("server", server_path) as server:
                     time.sleep(0.5)
                     self.assertIsNone(server.poll())

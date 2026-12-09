@@ -12,10 +12,21 @@ acme:
 auth:
   type: userpass
   userpass: {{USERPASS}}
+bandwidth:
+  up: 200 mbps
+  down: 100 mbps
+masquerade:
+  type: proxy
+  proxy:
+    url: https://news.ycombinator.com/
+    rewriteHost: true
 acl:
   rules:
     - outbound: reject
       match: >-
-        cidr("0.0.0.0/8") || cidr("127.0.0.0/8") || cidr("169.254.0.0/16") ||
-        cidr("10.0.0.0/8") || cidr("172.16.0.0/12") || cidr("192.168.0.0/16") ||
-        cidr("::/128") || cidr("::1/128") || cidr("fc00::/7") || cidr("fe80::/10")
+        cidr("0.0.0.0/8") || cidr("10.0.0.0/8") || cidr("100.64.0.0/10") ||
+        cidr("127.0.0.0/8") || cidr("169.254.0.0/16") || cidr("172.16.0.0/12") ||
+        cidr("192.168.0.0/16") || cidr("224.0.0.0/4") || cidr("240.0.0.0/4") ||
+        cidr("::/128") || cidr("::1/128") || cidr("64:ff9b::/96") ||
+        cidr("fc00::/7") || cidr("fe80::/10") || cidr("ff00::/8") ||
+        domain("metadata.google.internal") || suffix("internal")

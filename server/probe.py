@@ -23,7 +23,9 @@ def owns_server_socket(pid):
 
 
 def handshake(binary, path, peer, timeout, run_as=None):
-    env = {**os.environ, "HYSTERIA_LOG_FORMAT": "json", "HYSTERIA_LOG_LEVEL": "info"}
+    base_env = ({"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+                if run_as is not None else os.environ)
+    env = {**base_env, "HYSTERIA_LOG_FORMAT": "json", "HYSTERIA_LOG_LEVEL": "info"}
     identity = {} if run_as is None else {"user": run_as[0], "group": run_as[1], "extra_groups": []}
     with subprocess.Popen([binary, "client", "--config", path, "--disable-update-check"],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

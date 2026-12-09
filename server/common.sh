@@ -23,9 +23,37 @@ lib=/usr/local/lib/felixproxy
 base=/etc/felixproxy
 unit=/etc/systemd/system/felixproxy.service
 journal=/etc/systemd/journald@felixproxy.conf.d/10-felixproxy.conf
+sysctl_conf=/etc/sysctl.d/99-felixproxy.conf
 
-fetch_hysteria() {
-    local pin=$1 output=$2 arch version digest
+check_project_files() {
+    local file
+    for file in felixproxy.service journald.conf sysctl.conf config.yaml.template hysteria.release manage.py identity.py probe.py ../scripts/accounts.py ../client/mihomo-template.yaml; do
+        [[ -s $server_dir/$file ]] || { echo "Missing project file: $file" >&2; return 1; }
+    done
+}
+
+apply_sysctl() {
+    install -d -m 0755 "$(dirname -- "$sysctl_conf")"
+    install -m 0644 "$server_dir/sysctl.conf" "$sysctl_conf"
+    if command -v sysctl >/dev/null; then
+        sysctl -p "$sysctl_conf" >/dev/null
+    fi
+}
+
+sync_runtime_files() {
+    install -m 0644 "$server_dir/probe.py" "$lib/probe.py"
+    install -m 0600 "$server_dir/manage.py" "$server_dir/identity.py" "$server_dir/../scripts/accounts.py" \
+        "$server_dir/config.yaml.template" "$server_dir/../client/mihomo-template.yaml" "$lib/"
+    install -d -m 0755 "$(dirname -- "$journal")"
+    install -m 0644 "$server_dir/journald.conf" "$journal"
+    install -m 0644 "$server_dir/felixproxy.service" "$unit"
+    systemd-analyze verify "$unit" --man=no --generators=no
+    systemctl daemon-reload
+    apply_sysctl
+}
+
+parse_hysteria_pin() {
+    local pin=$1
     case "$(uname -m)" in
         x86_64) arch=amd64 ;;
         aarch64) arch=arm64 ;;
@@ -36,9 +64,21 @@ fetch_hysteria() {
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $digest =~ ^[0-9a-f]{64}$ ]] || {
         echo 'Invalid Hysteria release pin.' >&2; return 1;
     }
+}
+
+hysteria_matches_pin() {
+    local pin=$1 binary=$2 arch version digest
+    [[ -f $binary ]] || return 1
+    parse_hysteria_pin "$pin" || return 1
+    printf '%s  %s\n' "$digest" "$binary" | sha256sum --check --status
+}
+
+fetch_hysteria() {
+    local pin=$1 output=$2 arch version digest
+    parse_hysteria_pin "$pin"
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --max-time 120 --output "$output" \
-        "https://github.com/apernet/hysteria/releases/download/app/v$version/hysteria-linux-$arch"
+        "https://github.com/HyNetworks/hysteria/releases/download/app/v$version/hysteria-linux-$arch"
     printf '%s  %s\n' "$digest" "$output" | sha256sum --check --status
     chmod 0755 "$output"
 }
