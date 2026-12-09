@@ -96,7 +96,6 @@ def server_config(users, options):
         "acme": {"domains": [domain], "email": email, "ca": "letsencrypt",
                  "listenHost": "0.0.0.0", "dir": ACME_CONFIG_PATH, "type": "http", "http": {"altPort": 80}},
         "auth": {"type": "userpass", "userpass": enabled},
-        "bandwidth": {"up": "200 mbps", "down": "100 mbps"},
         "masquerade": {"type": "proxy", "proxy": {"url": "https://news.ycombinator.com/", "rewriteHost": True}},
         "acl": {"rules": [{"outbound": "reject", "match":
                           'cidr("0.0.0.0/8") || cidr("10.0.0.0/8") || cidr("100.64.0.0/10") || '

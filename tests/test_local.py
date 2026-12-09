@@ -252,10 +252,10 @@ class ConfigTests(unittest.TestCase):
             remaining = sorted(path.name for path in backups.iterdir())
             self.assertEqual(remaining, sorted(created[-manage.MAX_BACKUPS:]))
 
-    def test_server_config_includes_masquerade_bandwidth_and_acl(self):
+    def test_server_config_includes_masquerade_and_acl(self):
         users = {"alice": accounts.new_account()}
         config, model, _ = manage.server_config(users, OPTIONS)
-        self.assertEqual(model["bandwidth"], {"up": "200 mbps", "down": "100 mbps"})
+        self.assertNotIn("bandwidth", model)
         self.assertEqual(model["masquerade"]["type"], "proxy")
         self.assertTrue(model["masquerade"]["proxy"]["rewriteHost"])
         acl = model["acl"]["rules"][0]["match"]

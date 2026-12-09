@@ -12,9 +12,6 @@ acme:
 auth:
   type: userpass
   userpass: {{USERPASS}}
-bandwidth:
-  up: 200 mbps
-  down: 100 mbps
 masquerade:
   type: proxy
   proxy:
